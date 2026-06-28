@@ -1,0 +1,80 @@
+providers:
+  - name: openai
+    base_url: https://api.openai.com/v1
+    channels:
+      - key: ${OPENAI_API_KEY}
+        weight: 10
+        priority: 1
+        models: [gpt-4o, gpt-4o-mini]
+
+  - name: anthropic
+    base_url: https://api.anthropic.com
+    channels:
+      - key: ${ANTHROPIC_API_KEY}
+        weight: 10
+        priority: 1
+        models: [claude-sonnet-4-6]
+
+  - name: google
+    base_url: https://generativelanguage.googleapis.com/v1beta
+    channels:
+      - key: ${GOOGLE_API_KEY}
+        weight: 10
+        priority: 1
+        models: [gemini-2.5-pro, gemini-2.5-flash]
+
+  - name: deepseek
+    base_url: https://api.deepseek.com/v1
+    channels:
+      - key: ${DEEPSEEK_API_KEY}
+        weight: 5
+        priority: 2
+        models: [deepseek-chat]
+
+  # OpenAI-compatible providers — just set the env var and uncomment:
+  # - name: groq
+  #   base_url: https://api.groq.com/openai/v1
+  #   channels:
+  #     - key: ${GROQ_API_KEY}
+  #       weight: 10
+  #       models: [llama-4-maverick, mixtral-8x7b]
+
+  # - name: openrouter
+  #   base_url: https://openrouter.ai/api/v1
+  #   channels:
+  #     - key: ${OPENROUTER_API_KEY}
+  #       weight: 10
+  #       models: [openai/gpt-4o, anthropic/claude-sonnet-4-6]
+
+  # - name: together
+  #   base_url: https://api.together.xyz/v1
+  #   channels:
+  #     - key: ${TOGETHER_API_KEY}
+  #       weight: 5
+  #       models: [meta-llama/Llama-4-Maverick]
+
+  # - name: mistral
+  #   base_url: https://api.mistral.ai/v1
+  #   channels:
+  #     - key: ${MISTRAL_API_KEY}
+  #       weight: 5
+  #       models: [mistral-large]
+
+  # - name: ollama
+  #   base_url: http://localhost:11434/v1
+  #   channels:
+  #     - key: ollama
+  #       weight: 5
+  #       models: [llama3.2, qwen3]
+
+routing:
+  retry_count: 3
+  cooldown_seconds: 30
+  health_check_interval: 60
+  max_failures: 3
+  auto_fetch_models: true
+  model_refresh_interval: 3600
+
+server:
+  host: "0.0.0.0"
+  port: 8000
