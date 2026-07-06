@@ -1,11 +1,12 @@
 import json
 import logging
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -111,7 +112,13 @@ def _get_store(request: Request) -> UsageStore:
 # ---- Chat Completions ----
 
 @app.post("/v1/chat/completions")
-async def chat_completions(payload: ChatCompletionRequest, http_request: Request):
+async def chat_completions(
+    payload: ChatCompletionRequest,
+    http_request: Request,
+    http_response: Response,
+):
+    request_id = f"req_{uuid.uuid4().hex[:12]}"
+    http_response.headers["X-Request-ID"] = request_id
     auth = _get_auth(http_request)
     store = _get_store(http_request)
     limiter: RateLimiter = http_request.app.state.rate_limiter
@@ -119,49 +126,86 @@ async def chat_completions(payload: ChatCompletionRequest, http_request: Request
 
     # Rate limit
     if not limiter.check(auth.key_id, auth.rate_limit_rpm):
-        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+        await _log(store, auth, payload, request_id, "", "error", 0, 0, 0, "Rate limit exceeded")
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers={"X-Request-ID": request_id},
+        )
 
     # Model permission
     if auth.model_allowlist and payload.model not in auth.model_allowlist:
+        error = f"Model '{payload.model}' is not allowed for this API key"
+        await _log(store, auth, payload, request_id, "", "error", 0, 0, 0, error)
         raise HTTPException(
             status_code=403,
-            detail=f"Model '{payload.model}' is not allowed for this API key",
+            detail=error,
+            headers={"X-Request-ID": request_id},
         )
 
     # Quota check
     if not await store.check_quota(auth.key_id):
-        raise HTTPException(status_code=429, detail="Quota exceeded")
+        await _log(store, auth, payload, request_id, "", "error", 0, 0, 0, "Quota exceeded")
+        raise HTTPException(
+            status_code=429,
+            detail="Quota exceeded",
+            headers={"X-Request-ID": request_id},
+        )
 
     if payload.stream:
-        return EventSourceResponse(_stream_handler(payload, proxy, store, auth))
+        return EventSourceResponse(
+            _stream_handler(payload, proxy, store, auth, request_id),
+            headers={"X-Request-ID": request_id},
+        )
 
     t0 = time.monotonic()
     try:
-        response = await proxy.chat_completion(payload)
+        response, provider = await proxy.chat_completion(payload)
     except GatewayError as e:
-        await _log(store, auth, payload, "error", 0, 0, time.monotonic() - t0, e.message)
-        raise HTTPException(status_code=e.status, detail=e.message)
+        await _log(
+            store,
+            auth,
+            payload,
+            request_id,
+            e.provider,
+            "error",
+            0,
+            0,
+            time.monotonic() - t0,
+            e.message,
+        )
+        raise HTTPException(
+            status_code=e.status,
+            detail=e.message,
+            headers={"X-Request-ID": request_id},
+        )
 
     elapsed = time.monotonic() - t0
     tokens = response.usage.total_tokens
     await store.deduct_quota(auth.key_id, tokens)
     await _log(
-        store, auth, payload, "success",
+        store, auth, payload, request_id, provider, "success",
         response.usage.prompt_tokens, response.usage.completion_tokens, elapsed,
     )
     return response
 
 
-async def _stream_handler(payload, proxy, store, auth):
+async def _stream_handler(payload, proxy, store, auth, request_id):
     t0 = time.monotonic()
     error_msg = None
+    provider = ""
     status = "success"
 
+    def _set_provider(selected_provider: str) -> None:
+        nonlocal provider
+        provider = selected_provider
+
     try:
-        async for chunk in proxy.chat_completion_stream(payload):
+        async for chunk in proxy.chat_completion_stream(payload, on_provider=_set_provider):
             yield chunk
     except GatewayError as e:
         error_msg = e.message
+        provider = e.provider or provider
         status = "error"
         yield f"data: {json.dumps({'error': {'message': e.message, 'type': 'gateway_error'}})}\n\n"
         yield "data: [DONE]\n\n"
@@ -172,14 +216,26 @@ async def _stream_handler(payload, proxy, store, auth):
         yield "data: [DONE]\n\n"
 
     elapsed = time.monotonic() - t0
-    await _log(store, auth, payload, status, 0, 0, elapsed, error_msg)
+    await _log(store, auth, payload, request_id, provider, status, 0, 0, elapsed, error_msg)
 
 
-async def _log(store, auth, payload, status, prompt_tokens, completion_tokens, elapsed, error=None):
+async def _log(
+    store,
+    auth,
+    payload,
+    request_id,
+    provider,
+    status,
+    prompt_tokens,
+    completion_tokens,
+    elapsed,
+    error=None,
+):
     await store.log_request(
+        request_id=request_id,
         api_key_id=auth.key_id,
         user_id=auth.user_id,
-        provider="",
+        provider=provider,
         model=payload.model,
         stream=payload.stream,
         status=status,
@@ -226,13 +282,15 @@ async def stats(request: Request):
 
 # ---- Frontend ----
 
-app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+static_dir = BASE_DIR / "static"
+if static_dir.exists():
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
 
 @app.get("/")
 @app.get("/admin")
 async def admin_page(request: Request):
-    return templates.TemplateResponse("admin.html", {"request": request})
+    return templates.TemplateResponse(request=request, name="admin.html")
 
 
 if __name__ == "__main__":

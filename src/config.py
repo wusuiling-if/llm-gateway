@@ -4,14 +4,19 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 
 class ChannelConfig(BaseModel):
-    key: str
+    key: str = ""
     weight: int = 10
     priority: int = 1
-    models: list[str] = []
+    models: list[str] = Field(default_factory=list)
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def _empty_missing_key(cls, value):
+        return value or ""
 
 
 class ProviderConfig(BaseModel):
@@ -36,8 +41,8 @@ class ServerConfig(BaseModel):
 
 class AppConfig(BaseModel):
     providers: list[ProviderConfig]
-    routing: RoutingConfig = RoutingConfig()
-    server: ServerConfig = ServerConfig()
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
 
 
 def _expand_env(value: str) -> str:

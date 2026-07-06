@@ -15,24 +15,33 @@
 - **负载均衡** — 优先级 + 加权随机路由，自动故障转移
 - **SSE 流式传输** — 逐块代理实时响应
 - **自动模型刷新** — 定期从上游 API 拉取模型列表
-- **用量日志** — 基于 SQLite 的请求日志，Token 追踪
+- **用量日志** — 基于 SQLite 的请求日志，记录 request_id、Provider、Token 和延迟
 - **管理后台** — 单页应用，含统计面板、用户/密钥管理、用量图表
-- **33 个单元测试** — 覆盖适配器、路由、模型获取
+- **42 个单元测试** — 覆盖适配器、路由、模型获取、请求日志和应用启动
 
 ## 快速开始
 
 ```bash
-# 1. 安装
+# 0. 准备 Python 3.11+
+python3.11 --version
+
+# 1. 创建虚拟环境并安装
+python3.11 -m venv .venv
+source .venv/bin/activate
 pip install -e .
 
-# 2. 设置上游 API 密钥
-export OPENAI_API_KEY=sk-xxx
-export ANTHROPIC_API_KEY=sk-ant-xxx
-export GOOGLE_API_KEY=xxx
+# 2. 设置上游 API 密钥（按需设置，至少一个真实 key 才能转发请求）
+cp .env.example .env
+# 编辑 .env 后加载到当前 shell
+set -a
+source .env
+set +a
 
 # 3. 启动
 python -m uvicorn src.main:app --reload
 ```
+
+未设置的上游密钥会被视为空渠道，服务仍可启动；对应渠道不会参与请求路由。
 
 首次启动时，**管理员 API 密钥**会打印在控制台中。请妥善保存 — 仅显示一次。
 
@@ -153,6 +162,8 @@ routing:
 
 ```
 llm-gateway/
+├── .env.example             # 环境变量示例
+├── .github/workflows/ci.yml # GitHub Actions 测试流水线
 ├── config.yaml              # 厂商、渠道、路由规则配置
 ├── pyproject.toml           # 项目依赖
 ├── src/
@@ -174,7 +185,7 @@ llm-gateway/
 │   │   └── gemini_adapter.py
 │   └── templates/
 │       └── admin.html       # 管理后台 SPA
-└── tests/                   # 33 个单元测试
+└── tests/                   # 42 个单元测试
 ```
 
 ## 添加新厂商

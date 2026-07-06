@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from typing import AsyncIterator, Optional
 
 import httpx
@@ -13,9 +14,11 @@ from src.routing_engine import RoutingEngine
 
 
 class GatewayError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, provider: str = ""):
+        super().__init__(message)
         self.status = status
         self.message = message
+        self.provider = provider
 
 
 class Proxy:
@@ -39,7 +42,7 @@ class Proxy:
 
     async def chat_completion(
         self, request: ChatCompletionRequest
-    ) -> ChatCompletionResponse:
+    ) -> tuple[ChatCompletionResponse, str]:
         channels = await self.channel_manager.get_healthy_channels(request.model)
         ordered = RoutingEngine.select_channels(channels)
 
@@ -52,18 +55,24 @@ class Proxy:
         for i in range(attempts):
             ch = ordered[i]
             try:
-                return await self._call_non_stream(request, ch)
+                response = await self._call_non_stream(request, ch)
+                await self.channel_manager.record_success(ch)
+                return response, ch.provider
             except GatewayError as e:
                 await self.channel_manager.record_failure(ch)
+                if not e.provider:
+                    e.provider = ch.provider
                 last_error = e
             except Exception:
                 await self.channel_manager.record_failure(ch)
-                last_error = GatewayError(502, f"Upstream error from {ch.provider}")
+                last_error = GatewayError(502, f"Upstream error from {ch.provider}", ch.provider)
 
         raise last_error or GatewayError(502, "All channels failed")
 
     async def chat_completion_stream(
-        self, request: ChatCompletionRequest
+        self,
+        request: ChatCompletionRequest,
+        on_provider: Callable[[str], None] | None = None,
     ) -> AsyncIterator[str]:
         channels = await self.channel_manager.get_healthy_channels(request.model)
         ordered = RoutingEngine.select_channels(channels)
@@ -78,6 +87,8 @@ class Proxy:
 
         for i in range(attempts):
             ch = ordered[i]
+            if on_provider is not None:
+                on_provider(ch.provider)
             try:
                 async for chunk in self._call_stream(request, ch):
                     yield chunk
@@ -85,10 +96,12 @@ class Proxy:
                 return
             except GatewayError as e:
                 await self.channel_manager.record_failure(ch)
+                if not e.provider:
+                    e.provider = ch.provider
                 last_error = e
             except Exception:
                 await self.channel_manager.record_failure(ch)
-                last_error = GatewayError(502, f"Upstream stream error from {ch.provider}")
+                last_error = GatewayError(502, f"Upstream stream error from {ch.provider}", ch.provider)
 
         err = last_error or GatewayError(502, "All channels failed")
         yield f"data: {json.dumps({'error': {'message': err.message, 'type': 'gateway_error'}})}\n\n"
@@ -108,7 +121,7 @@ class Proxy:
         resp = await client.post(url, json=body, headers=headers)
 
         if resp.status_code >= 400:
-            raise GatewayError(resp.status_code, resp.text[:500])
+            raise GatewayError(resp.status_code, resp.text[:500], channel.provider)
 
         data = resp.json()
         return adapter.translate_response(data, request.model)

@@ -58,6 +58,7 @@ class UsageStore:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS request_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL DEFAULT '',
                 timestamp REAL NOT NULL,
                 api_key_id INTEGER,
                 user_id INTEGER,
@@ -71,7 +72,19 @@ class UsageStore:
                 error TEXT
             )
         """)
+        await self._ensure_column(
+            "request_logs",
+            "request_id",
+            "TEXT NOT NULL DEFAULT ''",
+        )
         await conn.commit()
+
+    async def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        conn = self._conn
+        cursor = await conn.execute(f"PRAGMA table_info({table})")
+        columns = {row["name"] for row in await cursor.fetchall()}
+        if column not in columns:
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     # ---- Users ----
 
@@ -224,6 +237,7 @@ class UsageStore:
 
     async def log_request(
         self,
+        request_id: str,
         api_key_id: Optional[int],
         user_id: Optional[int],
         provider: str,
@@ -238,10 +252,11 @@ class UsageStore:
         conn = await self._get_conn()
         await conn.execute(
             """INSERT INTO request_logs
-               (timestamp, api_key_id, user_id, provider, model, stream, status,
+               (request_id, timestamp, api_key_id, user_id, provider, model, stream, status,
                 prompt_tokens, completion_tokens, latency_ms, error)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
+                request_id,
                 time.time(),
                 api_key_id,
                 user_id,
